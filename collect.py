@@ -108,7 +108,7 @@ try:
 except ImportError:
     PYPDF_AVAILABLE = False
 
-APP_VERSION = "v99"
+APP_VERSION = "v100"
 APP_OWNER = "Ahmed Ramadan"
 
 _SILENT_SEEN = {}
@@ -733,11 +733,11 @@ THEMES["Windows Dark"].update(
 
 # أي زر في أي دور (أسماء الـ attributes في النافذة الرئيسية)
 BUTTON_ROLES = {
-    "primary": ["btn_run", "btn_pos_check", "btn_browse", "btn_view_rec"],
+    "primary": ["btn_run", "btn_pos_check", "btn_browse", "btn_view_rec", "btn_grp_add"],
     "success_btn": ["btn_manual", "btn_cash", "btn_open_f", "btn_excel"],
     "tool": ["btn_summary_reopen", "btn_archive_downloads", "btn_arch_full"],
     "warn_btn": ["btn_print_slip", "btn_fix_printer", "btn_mini_reprint"],
-    "secondary": ["btn_yesterday", "btn_today", "btn_lang", "btn_mute", "btn_back_to_mini", "btn_pdf_export", "btn_chrome"],
+    "secondary": ["btn_yesterday", "btn_today", "btn_lang", "btn_mute", "btn_back_to_mini", "btn_grp_clear", "btn_chrome"],
     "danger_btn": ["btn_elevate"],
 }
 
@@ -838,7 +838,7 @@ LANGUAGES = {
         "date_lbl": "REPORT DATE", "today": "Today", "yesterday": "Yesterday",
         "start": "⚡ START EXTRACTION", "reset": "Reset",
         "manual": "➕ Manual", "summary_btn": "📊 Summary", "print_slip": "🖨️ Photocopy", "arch_hist_btn": "📚 Archive History", "view_records": "🔍 Records Viewer",
-        "export_pdf": "📄 PDF Summary", "kpi1": "OPERATIONS", "kpi2": "TOTAL SUM",
+        "grp_title": "GROUPED TX", "grp_ph": "Count", "grp_clear": "Clear", "grp_bad": "Enter a number (2 or more)", "grp_btn_rec": "🧮 Grouped", "export_pdf": "📄 PDF Summary", "kpi1": "OPERATIONS", "kpi2": "TOTAL SUM",
         "open_excel": "📊 Open Excel", "currency": "EGP", "open_chrome": "🌐 Traffic Portal",
         "cash_btn": "💵 Cash", "clean_downloads": "📦 Archive", "autosync_on": "Auto Sync ON", "autosync_off": "Auto Sync OFF",
         "autoprint_on": "Auto Print ON", "autoprint_off": "Auto Print OFF", "invalid_date": "Invalid Date selected!",
@@ -894,7 +894,7 @@ LANGUAGES = {
         "date_lbl": "تاريخ التقرير", "today": "اليوم", "yesterday": "أمس",
         "start": "⚡ بدء استخراج ومعالجة البيانات", "reset": "تصفير",
         "manual": "➕ إضافة يدوي", "summary_btn": "📊 ملخص الفحص", "print_slip": "🖨️ إيصال تصوير", "arch_hist_btn": "📚 سجل الأرشيف", "view_records": "🔍 عرض السجلات",
-        "export_pdf": "📄 تقرير PDF", "kpi1": "عدد العمليات", "kpi2": "إجمالي مبالغ السيستم",
+        "grp_title": "معاملات مجمعة", "grp_ph": "العدد", "grp_clear": "مسح", "grp_bad": "اكتب رقم صحيح (2 أو أكتر)", "grp_btn_rec": "🧮 معاملات مجمعة", "export_pdf": "📄 تقرير PDF", "kpi1": "عدد العمليات", "kpi2": "إجمالي مبالغ السيستم",
         "open_excel": "📊 فتح الإكسيل", "currency": "ج.م", "open_chrome": "🌐 بوابة المرور",
         "cash_btn": "💵 حاسبة الكاش", "clean_downloads": "📦 أرشفة", "autosync_on": "مزامنة تلقائية: مفعل", "autosync_off": "مزامنة تلقائية: معطل",
         "autoprint_on": "طباعة فورية: مفعل", "autoprint_off": "طباعة فورية: معطل", "invalid_date": "التاريخ المحدد غير صحيح!",
@@ -1720,6 +1720,79 @@ def summary_unit_load(day_iso):
         _log_silent("summary_unit_load", e)
     return None
 
+# ================= v100: معاملات مجمعة (دفعة POS واحدة لأكتر من معاملة) =================
+# كل مجموعة عددها n بتتحسب (n-1) من عدد المعاملات. الفلوس والإجمالي بالجنيه مبيتغيروش.
+# بتتحفظ لكل يوم في system_meta بمفتاح day_groups:YYYY-MM-DD. الأيام القديمة مفيهاش مفتاح = مفيش مجموعات.
+def day_groups_load(day_iso):
+    """قايمة المجموعات المسجلة لليوم ده: [{"n": 5, "t": "19:12"}, ...] أو قايمة فاضية."""
+    if not day_iso: return []
+    try:
+        conn = db_connect()
+        try:
+            conn.execute("CREATE TABLE IF NOT EXISTS system_meta (meta_key TEXT PRIMARY KEY, meta_value TEXT)")
+            row = conn.execute("SELECT meta_value FROM system_meta WHERE meta_key = ?", (f"day_groups:{day_iso}",)).fetchone()
+        finally:
+            conn.close()
+        if not row: return []
+        return _groups_clean(json.loads(row[0]))
+    except Exception as e:
+        _log_silent("day_groups_load", e)
+    return []
+
+def _groups_clean(raw):
+    out = []
+    for g in (raw or []):
+        try:
+            n = int(g.get("n", 0))
+        except Exception:
+            continue
+        if n >= 2: out.append({"n": n, "t": str(g.get("t", ""))})
+    return out
+
+def day_groups_save(day_iso, groups):
+    if not day_iso: return
+    try:
+        conn = db_connect()
+        try:
+            conn.execute("CREATE TABLE IF NOT EXISTS system_meta (meta_key TEXT PRIMARY KEY, meta_value TEXT)")
+            groups = _groups_clean(groups)
+            if groups:
+                conn.execute("INSERT OR REPLACE INTO system_meta (meta_key, meta_value) VALUES (?, ?)",
+                             (f"day_groups:{day_iso}", json.dumps(groups, ensure_ascii=False)))
+            else:
+                conn.execute("DELETE FROM system_meta WHERE meta_key = ?", (f"day_groups:{day_iso}",))
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as e:
+        log_exception("day_groups_save", e)
+
+def groups_total(groups):
+    """مجموع (n-1) لكل المجموعات = اللي بيتخصم من عدد المعاملات."""
+    return sum(max(0, int(g.get("n", 0)) - 1) for g in (groups or []))
+
+def groups_text(groups):
+    return " + ".join(str(g["n"]) for g in (groups or []))
+
+def day_groups_all_totals():
+    """{يوم ISO: إجمالي الخصم} لكل الأيام اللي فيها مجموعات (لقايمة الأرشيف)."""
+    out = {}
+    try:
+        conn = db_connect()
+        try:
+            conn.execute("CREATE TABLE IF NOT EXISTS system_meta (meta_key TEXT PRIMARY KEY, meta_value TEXT)")
+            rows = conn.execute("SELECT meta_key, meta_value FROM system_meta WHERE meta_key LIKE 'day_groups:%'").fetchall()
+        finally:
+            conn.close()
+        for k, v in rows:
+            try:
+                g = groups_total(_groups_clean(json.loads(v)))
+                if g: out[str(k).split(":", 1)[1]] = g
+            except Exception as _e: _log_silent("day_groups_all_totals#row", _e)
+    except Exception as e:
+        _log_silent("day_groups_all_totals", e)
+    return out
+
 def _draw_summary_unit_block(c, font_name, ar, page_w, unit, tid, y0=58, h=114):
     """مربع منفصل (بعيد عن باقي بيانات الإيصال) فيه اسم الوحدة المختارة ورقم الترمنل."""
     if not unit: return
@@ -1817,19 +1890,42 @@ def _draw_summary_unit_block_bi(c, font_name, ar, page_w, unit, tid, unit_code="
 
 def render_summary_slip(pdf_path, *, title, subtitle, unit_label, date_label, total_count, pdf_count,
                         manual_count, void_count, total_sum, chosen_unit="", chosen_tid="",
-                        total_label="إجمالي مبالغ السيستم:", footer_top="", footer_bottom="",
-                        show_date_row=True, big=True):
+                        total_label="إجمالي السيستم", footer_top="", footer_bottom="",
+                        show_date_row=True, big=True, groups=None):
     """الرسم الوحيد لإيصال ملخص الفحص (البرنامج + الإضافة + الأرشيف).
-    v96: نفس تصميم v95 بالظبط (نفس المربعات والترتيب والمقاسات) بس العناوين عربي + إنجليزي،
-    وكود الوحدة بالإنجليزي تحت اسمها، وكل رقم لسه في سطر لوحده (A2R-POS2 القديم بيقراه زي ما هو)."""
-    PAGE_W, PAGE_H = 226, 500
-    c = canvas.Canvas(pdf_path, pagesize=(PAGE_W, PAGE_H))
+    v100: الإيصال مضغوط وطوله على قد المحتوى. صفوف اليدوي والملغي والمجمع بتطبع بس لو أكبر من صفر.
+    total_count هنا هو العدد بعد خصم المعاملات المجمعة. العناوين الإنجليزي (TOTAL/CARD/MANUAL/VOID/GROUPED
+    و SYSTEM TOTAL و EGP) ثابتة عشان POS2 بيقراها بالـ OCR."""
+    PAGE_W = 226
     font_name = _summary_slip_font()
 
     def _ar(txt):
         try: return get_display(arabic_reshaper.reshape(str(txt)))
         except Exception: return str(txt)
 
+    groups = _groups_clean(groups)
+    g_total = groups_total(groups)
+
+    rows = [("وحدة المرور", "UNIT", unit_label)]
+    if show_date_row:
+        rows.append(("تاريخ التقرير", "DATE", date_label))
+    rows += [
+        ("إجمالي العمليات", "TOTAL", f"{int(total_count or 0):,}"),
+        ("إيصالات إلكترونية", "CARD", f"{int(pdf_count or 0):,}"),
+    ]
+    if int(manual_count or 0) > 0:
+        rows.append(("معاملات يدوية", "MANUAL", f"{int(manual_count):,}"))
+    if int(void_count or 0) > 0:
+        rows.append(("معاملات ملغية", "VOID", f"{int(void_count):,}"))
+    if g_total > 0:
+        rows.append(("معاملات مجمعة", "GROUPED", f"{g_total:,}"))
+
+    ROW_H, PITCH, BOX_H = 22, 26, 34
+    note_h = 14 if g_total > 0 else 0
+    reserve = 182 if chosen_unit else 62
+    PAGE_H = int(72 + len(rows) * PITCH + note_h + BOX_H + 10 + reserve)
+
+    c = canvas.Canvas(pdf_path, pagesize=(PAGE_W, PAGE_H))
     unit_code = UNIT_LATIN.get(str(chosen_unit or "").strip(), "")
     c.setStrokeColorRGB(0.15, 0.35, 0.55)
     c.setLineWidth(1.5)
@@ -1842,50 +1938,62 @@ def render_summary_slip(pdf_path, *, title, subtitle, unit_label, date_label, to
     c.setFillColorRGB(0.15, 0.15, 0.15)
     c.drawCentredString(PAGE_W / 2, PAGE_H - 52, subtitle)
     c.setStrokeColorRGB(0.6, 0.6, 0.6)
+    c.setLineWidth(1)
     c.line(14, PAGE_H - 64, PAGE_W - 14, PAGE_H - 64)
 
-    y = PAGE_H - 92
-    rows = [("وحدة المرور", "UNIT", unit_label)]
-    if show_date_row:
-        rows.append(("تاريخ التقرير", "DATE", date_label))
-    rows += [
-        ("إجمالي العمليات", "TOTAL", f"{int(total_count or 0):,}"),
-        ("إيصالات إلكترونية", "CARD", f"{int(pdf_count or 0):,}"),
-        ("معاملات يدوية", "MANUAL", f"{int(manual_count or 0):,}"),
-        ("معاملات ملغية", "VOID", f"{int(void_count or 0):,}"),
-    ]
+    ty = PAGE_H - 72                      # أعلى الصف الحالي
     lbl_sz, val_sz = (10, 11) if big else (9.5, 10.5)
     for lbl, en, val in rows:
+        yb = ty - ROW_H                   # أسفل الصف
         c.setFillColorRGB(0.94, 0.96, 0.98)
-        c.rect(12, y - 6, PAGE_W - 24, 24, fill=True, stroke=False)
+        c.rect(12, yb, PAGE_W - 24, ROW_H, fill=True, stroke=False)
         c.setFont(font_name, lbl_sz)
         c.setFillColorRGB(0.25, 0.25, 0.25)
         t_ar = _ar(lbl)
-        c.drawRightString(PAGE_W - 18, y + 2, t_ar)
+        c.drawRightString(PAGE_W - 18, yb + 7, t_ar)
         w_ar = pdfmetrics.stringWidth(t_ar, font_name, lbl_sz)
         c.setFont("Helvetica-Bold", 7.5)
         c.setFillColorRGB(0.3, 0.35, 0.45)
-        c.drawRightString(PAGE_W - 18 - w_ar - 5, y + 3, en)
+        c.drawRightString(PAGE_W - 18 - w_ar - 5, yb + 8, en)
         c.setFont(font_name, val_sz)
         c.setFillColorRGB(0.0, 0.0, 0.0)
-        c.drawString(18, y + 2, _ar(val))
-        y -= 30
+        c.drawString(18, yb + 7, _ar(val))
+        ty -= PITCH
+        if en == "GROUPED":
+            # سطر رمادي صغير: المجموعات اللي اتسجلت (5 + 3)
+            items = [str(g["n"]) for g in groups]
+            c.setFont(font_name, 8.5)
+            c.setFillColorRGB(0.35, 0.35, 0.35)
+            while True:
+                note = _ar("المجموعات:  " + " + ".join(items))
+                if pdfmetrics.stringWidth(note, font_name, 8.5) <= PAGE_W - 40 or len(items) <= 1:
+                    break
+                items = items[:-2] + ["..."] if len(items) > 2 else items[:1]
+            c.drawRightString(PAGE_W - 18, ty - 6, note)
+            ty -= note_h
 
-    # المربع الأخضر: نزل 4 نقط عشان مايغطيش آخر سطر (كان بيركب عليه في v95)
-    c.setFillColorRGB(0.08, 0.48, 0.28)
-    c.roundRect(12, y - 22, PAGE_W - 24, 46, 5, fill=True, stroke=False)
-    c.setFont(font_name, 11 if big else 10)
-    c.setFillColorRGB(1, 1, 1)
-    c.drawRightString(PAGE_W - 20, y + 4, _ar(total_label))
+    # صندوق إجمالي السيستم: فاتح بكتابة سودا (أوضح للكاميرا و OCR)
+    c.setFillColorRGB(0.925, 0.957, 0.937)
+    c.setStrokeColorRGB(0.078, 0.478, 0.278)
+    c.setLineWidth(1.2)
+    c.roundRect(12, ty - BOX_H, PAGE_W - 24, BOX_H, 5, fill=True, stroke=True)
+    c.setFillColorRGB(0.078, 0.478, 0.278)
+    c.rect(12, ty - BOX_H + 1, 4, BOX_H - 2, fill=True, stroke=False)
+    c.setFillColorRGB(0, 0, 0)
+    c.setFont(font_name, 10.5 if big else 10)
+    c.drawRightString(PAGE_W - 20, ty - 15, _ar(total_label))
     c.setFont("Helvetica-Bold", 7.5)
-    c.drawString(20, y + 5, "SYSTEM TOTAL")
-    c.setFont("Helvetica-Bold", 15 if big else 14)
-    c.drawCentredString(PAGE_W / 2, y - 13, f"{float(total_sum or 0):,.2f} EGP")
+    c.setFillColorRGB(0.12, 0.12, 0.12)
+    c.drawRightString(PAGE_W - 20, ty - 27, "SYSTEM TOTAL")
+    c.setFont("Helvetica-Bold", 11 if big else 10.5)
+    c.setFillColorRGB(0, 0, 0)
+    c.drawString(24, ty - 22, f"{float(total_sum or 0):,.2f} EGP")
 
     if chosen_unit:
         _draw_summary_unit_block_bi(c, font_name, _ar, PAGE_W, chosen_unit, chosen_tid, unit_code)
 
     c.setStrokeColorRGB(0.7, 0.7, 0.7)
+    c.setLineWidth(1)
     c.line(14, 46, PAGE_W - 14, 46)
     c.setFont("Helvetica", 8)
     c.setFillColorRGB(0.35, 0.35, 0.35)
@@ -2024,11 +2132,12 @@ def build_summary_pdf_file(info, pdf_path, chosen_unit, chosen_tid):
     """يبني إيصال ملخص الفحص PDF (نفس تصميم البرنامج الرسمي) للاستخدام من البرنامج والإضافة معًا.
     v96: الرسم كله في render_summary_slip (مكان واحد بدل 3 نسخ)."""
     return render_summary_slip(
-        pdf_path, title="إيصال ملخص الفحص", subtitle=f"A2R Operations Console {APP_VERSION}",
+        pdf_path, title="إيصال ملخص الفحص", subtitle="A2R SYSTEM",
         unit_label=info.get('unit', '-'), date_label=info.get('date_label', '-'),
         total_count=info.get('total_count', 0), pdf_count=info.get('pdf_count', 0),
         manual_count=info.get('manual_count', 0), void_count=info.get('void_count', 0),
         total_sum=info.get('total_sum', 0), chosen_unit=chosen_unit, chosen_tid=chosen_tid,
+        groups=info.get('groups'),
         footer_top=f"Printed: {datetime.datetime.now().strftime('%Y-%m-%d  %H:%M:%S')}",
         footer_bottom=f"Alexandria • {APP_OWNER} • {APP_VERSION}")
 
@@ -2367,7 +2476,7 @@ def start_local_chrome_bridge(app):
                         device_unit = annotate_records(recs)
                         info, units_summary = build_summary(recs, device_unit, date_label)
                         report_path = os.path.join(DOCUMENTS_DIR, f"Insurance_Report_{td.strftime('%d-%m-%Y')}.xlsx")
-                        out_file = write_report(recs, report_path) if OPENPYXL_AVAILABLE else report_path
+                        out_file = write_report(recs, report_path, info.get("group_total", 0)) if OPENPYXL_AVAILABLE else report_path
                         app.last_generated_file = out_file
                         app.system_total_sum = info["total_sum"]
                         app.last_detailed_records = recs
@@ -2384,6 +2493,7 @@ def start_local_chrome_bridge(app):
                                 app.lbl_sum.configure(text=f"{info['total_sum']:,.2f} {tr('currency')}")
                                 app._render_status_bar(info['total_count'], info['total_sum'])
                                 app.check_pos()
+                                app._grp_refresh_view()
                             except Exception as _e:
                                 _log_silent("bridge_scan_ui", _e)
                         app.run_on_main(_sync_ui)
@@ -2581,7 +2691,7 @@ def start_local_chrome_bridge(app):
                                     du = annotate_records(recs)
                                     info_, us_ = build_summary(recs, du, td.strftime("%d.%m.%Y"))
                                     rp = os.path.join(DOCUMENTS_DIR, f"Insurance_Report_{td.strftime('%d-%m-%Y')}.xlsx")
-                                    app.last_generated_file = write_report(recs, rp) if OPENPYXL_AVAILABLE else rp
+                                    app.last_generated_file = write_report(recs, rp, info_.get("group_total", 0)) if OPENPYXL_AVAILABLE else rp
                                     app.system_total_sum = info_["total_sum"]
                                     app.last_detailed_records = recs
                                     app.last_units_summary = us_
@@ -2920,7 +3030,10 @@ def archive_day_stats(rows):
         if plate not in ("-", ""):
             d["_keys"][(plate, rtime, round(amount, 2))] += 1
     out = []
+    _gt = day_groups_all_totals()      # v100: المعاملات المجمعة بتتخصم من عدد كل يوم
     for d in days.values():
+        d["groups"] = _gt.get(d["day"], 0)
+        d["ops"] = max(0, d["ops"] - d["groups"])
         d["dup"] = sum(c - 1 for c in d["_keys"].values() if c > 1)
         d.pop("_keys", None)
         out.append(d)
@@ -3275,7 +3388,7 @@ def archive_write_day_excel(day_folder, d, recs=None):
         if recs is None: recs = load_archive_day_records(day_folder, d)
         if not recs: return None
         recs = sorted(recs, key=lambda r: r["dt_key"])
-        write_report(recs, tmp)
+        write_report(recs, tmp, groups_total(day_groups_load(d.isoformat())))
         if not os.path.exists(tmp): return None
         os.replace(tmp, out)
         return out
@@ -4440,10 +4553,17 @@ def build_summary(records, device_unit, date_label):
             valid_total_sum += r["amount"]
             valid_count += 1
 
+    # v100: المعاملات المجمعة المسجلة لليوم ده (n-1 لكل مجموعة) بتتخصم من العدد. المبلغ زي ما هو.
+    _gday = _day_iso_from_label(date_label)
+    groups = day_groups_load(_gday) if _gday else []
+    g_total = groups_total(groups)
     info = {
         "date_label": date_label,
         "unit": device_unit or UNSPEC,
-        "total_count": valid_count,
+        "total_count": max(0, valid_count - g_total),
+        "receipts_count": valid_count,
+        "groups": groups,
+        "group_total": g_total,
         "raw_count": len(records),
         "total_sum": round(valid_total_sum, 2),
         "void_count": void_count,
@@ -4456,7 +4576,7 @@ def build_summary(records, device_unit, date_label):
     }
     return info, units_summary
 
-def write_report(records, out_file):
+def write_report(records, out_file, group_total=0):
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Detailed Report"
@@ -4513,7 +4633,7 @@ def write_report(records, out_file):
     tot_label = ws.cell(row=current_r, column=2, value="الصافي الفعلي العام")
     tot_label.font, tot_label.fill, tot_label.border = Font(name="Arial", size=12, bold=True), fill_total, thin_border
     
-    valid_count = len(counted)
+    valid_count = max(0, len(counted) - int(group_total or 0))   # v100: بعد خصم المعاملات المجمعة
     cnt_cell = ws.cell(row=current_r, column=4, value=valid_count)
     cnt_cell.font, cnt_cell.fill, cnt_cell.alignment, cnt_cell.border = Font(name="Arial", size=12, bold=True), fill_total, center, thin_border
     sum_cell = ws.cell(row=current_r, column=5, value=f"=SUMPRODUCT(E2:E{last_data},N2:N{last_data})")
@@ -5477,6 +5597,11 @@ class CustomTkinterApp(ctk.CTk):
         self.btn_excel.pack_forget()
         self.btn_arch_full.pack_forget()
         self.btn_chrome.pack_forget()
+        try:
+            self._grp_reports.pack_forget()
+            if is_supervisor:
+                self._grp_reports.pack(side="left", padx=(10, 0), before=self._grp_print)
+        except Exception as _e: _log_silent("unlock_ingest_ui#reports_grp", _e)
         if is_supervisor:
             self.badge_role.configure(text="● ADMIN", text_color="#DC2626")
             self.f_role_btn.configure(border_color="#DC2626")
@@ -5953,14 +6078,13 @@ class CustomTkinterApp(ctk.CTk):
                                         height=_BAR_BTN_H, corner_radius=9, font=_BAR_FONT, text_color="#FFFFFF", command=self.open_chrome_browser)
 
         row_reports = _mk_group("التقارير", "Reports")
-        self.btn_pdf_export = ctk.CTkButton(row_reports, width=96, height=_BAR_BTN_H, corner_radius=9, font=_BAR_FONT,
-                                           fg_color="#334155", hover_color="#475569", text_color="#FFFFFF", command=self.export_pdf_summary)
-        self.btn_pdf_export.pack(side="left", padx=2)
+        self._grp_reports = row_reports.master      # v100: زر PDF اتشال، فمجموعة التقارير بتظهر للمشرف بس (زر الإكسيل)
 
         self.btn_excel = ctk.CTkButton(row_reports, fg_color="#059669", hover_color="#047857", width=96,
                                        height=_BAR_BTN_H, corner_radius=9, font=_BAR_FONT, text_color="#FFFFFF", command=self.open_excel)
 
         row_print = _mk_group("الطباعة", "Print")
+        self._grp_print = row_print.master
         self.btn_print_slip = ctk.CTkButton(row_print, fg_color="#D97706", hover_color="#B45309", width=100,
                                            height=_BAR_BTN_H, corner_radius=9, font=_BAR_FONT, text_color="#FFFFFF", command=self.print_slip)
         self.btn_print_slip.pack(side="left", padx=2)
@@ -6117,6 +6241,29 @@ class CustomTkinterApp(ctk.CTk):
         self.lbl_diff = ctk.CTkLabel(f_pos, text="", height=15, font=(FONT_FAMILY, 10, "bold"))
         self.lbl_diff.pack(anchor="w", pady=(2, 0))
 
+        # v100: خانة المعاملات المجمعة (رقم واحد + Enter أو زر +). كل مجموعة عددها n بتتحسب n-1 من العدد.
+        f_grp = ctk.CTkFrame(dash_grid, fg_color="transparent")
+        f_grp.pack(side="right", fill="y", padx=(10, 0), before=f_pos)
+        self.lbl_grp_title = ctk.CTkLabel(f_grp, height=16, font=FONT_SECTION_LBL)
+        self.lbl_grp_title.pack(anchor="w", pady=(0, 2))
+        f_grp_in = ctk.CTkFrame(f_grp, fg_color="transparent")
+        f_grp_in.pack(fill="x")
+        _gv = (self.register(self.validate_grp_input), '%P')
+        self.e_grp = ctk.CTkEntry(f_grp_in, width=64, height=28, justify="center", font=FONT_ENTRY, text_color="#FFFFFF",
+                                  validate="key", validatecommand=_gv)
+        self.e_grp.pack(side="left", padx=(0, 5))
+        self.e_grp.bind("<Return>", lambda e: self.grp_add())
+        self.e_grp.bind("<KeyRelease>", self._grp_on_key)
+        attach_context_menu(self.e_grp)
+        self.btn_grp_add = ctk.CTkButton(f_grp_in, text="+", width=32, height=28, corner_radius=9,
+                                         font=(FONT_FAMILY, 15, "bold"), text_color="#FFFFFF", command=self.grp_add)
+        self.btn_grp_add.pack(side="left", padx=(0, 5))
+        self.btn_grp_clear = ctk.CTkButton(f_grp_in, width=44, height=28, corner_radius=9, font=FONT_BTN_SUB,
+                                           text_color="#FFFFFF", command=self.grp_clear_all)
+        self.btn_grp_clear.pack(side="left")
+        self.f_grp_chips = ctk.CTkFrame(f_grp, fg_color="transparent")
+        self._grp_err = False
+
         self.card_actions = ctk.CTkFrame(self.body_full, corner_radius=8, border_width=1)
         self.card_actions.pack(fill="x", pady=(0, 2))
 
@@ -6185,12 +6332,13 @@ class CustomTkinterApp(ctk.CTk):
             "btn_manual":           (lambda: T2("إدخال يدوي (F2)", "Manual entry (F2)")),
             "btn_print_slip":       (lambda: T2("إيصال تصوير (F3)", "Photocopy slip (F3)")),
             "btn_cash":             (lambda: T2("حاسبة الكاش (F4)", "Cash calculator (F4)")),
-            "btn_summary_reopen":   (lambda: T2("إعادة فتح ملخص الفحص", "Reopen scan summary")),
+            "btn_summary_reopen":   (lambda: T2("ملخص الفحص (إيصال PDF)", "Scan summary (PDF slip)")),
+            "btn_grp_add":          (lambda: T2("إضافة مجموعة (Enter)", "Add group (Enter)")),
+            "btn_grp_clear":        (lambda: T2("مسح كل المجموعات", "Clear all groups")),
             "btn_archive_downloads": (lambda: T2("أرشفة الجهاز", "Archive this device")),
             "btn_mini_reprint":     (lambda: T2("إعادة طباعة آخر إيصال (في حالة نفاد الورق أو انحشاره)", "Reprint the last receipt (if paper ran out or jammed)")),
             "btn_reset":            (lambda: T2("مسح النتائج وإرجاع المسار والتاريخ (بيطلب تأكيد)", "Clear results and reset path/date (asks to confirm)")),
             "btn_view_rec":         (lambda: T2("عرض السجلات", "Records viewer")),
-            "btn_pdf_export":       (lambda: T2("تصدير ملخص PDF", "Export PDF summary")),
             "btn_excel":            (lambda: T2("فتح ملف الإكسيل", "Open Excel file")),
             "btn_arch_full":        (lambda: T2("سجل الأرشيف الكامل (كل الأيام)", "Full archive history (all days)")),
             "btn_chrome":           (lambda: T2("فتح المتصفح", "Open browser")),
@@ -6235,6 +6383,8 @@ class CustomTkinterApp(ctk.CTk):
         self.lbl_kpi1_title.configure(text_color=t["accent"])
         self.lbl_kpi2_title.configure(text_color=t["accent"])
         self.lbl_pos_title.configure(text_color=t["accent"])
+        try: self.lbl_grp_title.configure(text_color=t["accent"])
+        except Exception as _e: _log_silent("apply_theme#grp_title", _e)
         self.lbl_sum.configure(text_color=t["success"])
         try:
             self.lbl_cnt.configure(text_color=t["text"])
@@ -6254,7 +6404,7 @@ class CustomTkinterApp(ctk.CTk):
             self.lbl_status_sum.configure(text_color=t["success"])
             self.lbl_clock.configure(text_color=t["accent"])
             self.f_role_btn.configure(fg_color=t["card"])
-            for _e in (self.e_path, self.e_pos): style_entry(_e, t)
+            for _e in (self.e_path, self.e_pos, self.e_grp): style_entry(_e, t)
             for _c in (self.cb_d, self.cb_m, self.cb_y, self.cb_theme): style_combo(_c, t)
             apply_tree_style(t, 28)
         except Exception as _e: log_exception("apply_theme_extras", _e)
@@ -6264,6 +6414,8 @@ class CustomTkinterApp(ctk.CTk):
 
         self.update_toggle_appearance()
         self._refresh_mini_archive_label()
+        try: self._grp_refresh_view()
+        except Exception as _e: _log_silent("apply_theme#grp_view", _e)
 
     def _apply_button_roles(self, t):
         """تلوين كل الأزرار بحسب دورها من الثيم الحالي بنمط عصري مسطح (بدون إطار ذهبي)."""
@@ -6369,7 +6521,12 @@ class CustomTkinterApp(ctk.CTk):
         self.lbl_pos_title.configure(text=L["pos_box_title"])
         self.btn_pos_check.configure(text=L["pos_check_btn"])
         self.btn_view_rec.configure(text=L["view_records"])
-        self.btn_pdf_export.configure(text=L["export_pdf"])
+        try:
+            self.lbl_grp_title.configure(text=L["grp_title"])
+            self.e_grp.configure(placeholder_text=L["grp_ph"])
+            self.btn_grp_clear.configure(text=L["grp_clear"])
+            self._grp_refresh_view()
+        except Exception as _e: _log_silent("apply_language#grp", _e)
         self.btn_print_slip.configure(text=L["print_slip"])
         self.btn_excel.configure(text=L["open_excel"])
         self.btn_arch_full.configure(text=L["arch_hist_btn"])
@@ -6407,10 +6564,14 @@ class CustomTkinterApp(ctk.CTk):
         self.last_summary_info = {}
 
     def reset_all(self):
+        try: day_groups_save(self._grp_day_iso(), [])      # v100: المسح بيشيل المجموعات المسجلة لليوم الحالي
+        except Exception as _e: _log_silent("reset_all#groups", _e)
         self.set_path_with_icon(DEFAULT_RECEIPTS_DIR)
         self.set_today()
         self.clear_results()
         self.e_pos.delete(0, 'end')
+        self._grp_set_err(False)
+        self._grp_refresh_view()
 
     def set_today(self):
         t = datetime.date.today()
@@ -6819,12 +6980,14 @@ class CustomTkinterApp(ctk.CTk):
             unit_name = " + ".join(units_set) if units_set else "وحدة غير محددة"
 
             _su = summary_unit_load(_day_iso_from_label(date_str))
+            _grp = day_groups_load(_day_iso_from_label(date_str))     # v100: المجموعات المسجلة لليوم ده
+            total_cnt = max(0, total_cnt - groups_total(_grp))
             render_summary_slip(   # v96: نفس الرسم الموحّد (عنوان الأرشيف ومقاساته زي ما كانت)
                 pdf_path, title="ملخص الفحص المؤرشف", subtitle=f"Date: {date_str}",
                 unit_label=unit_name, date_label=date_str, total_count=total_cnt, pdf_count=pdf_cnt,
                 manual_count=manual_cnt, void_count=void_cnt, total_sum=total_sum,
                 chosen_unit=(_su[0] if _su else ""), chosen_tid=(_su[1] if _su else ""),
-                total_label="إجمالي المبالغ:",
+                groups=_grp, total_label="إجمالي المبالغ:",
                 footer_top=f"Archived: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}",
                 footer_bottom=f"A2R Console {APP_VERSION} • {APP_OWNER}",
                 show_date_row=False, big=False)
@@ -6889,7 +7052,7 @@ class CustomTkinterApp(ctk.CTk):
             info, units_summary = build_summary(records, device_unit, date_label)
             
             report_file_path = os.path.join(DOCUMENTS_DIR, f"Insurance_Report_{date_for_filename}.xlsx")
-            out_file = write_report(records, report_file_path)
+            out_file = write_report(records, report_file_path, info.get("group_total", 0))
 
             self.last_generated_file = out_file
             self.system_total_sum = info["total_sum"]
@@ -6906,6 +7069,7 @@ class CustomTkinterApp(ctk.CTk):
                 self.lbl_sum.configure(text=f"{info['total_sum']:,.2f} {tr('currency')}")
                 self._render_status_bar(info['total_count'], info['total_sum'])
                 self.check_pos()
+                self._grp_refresh_view()
                 play_sound_matched()
 
             self.run_on_main(_finish)
@@ -6947,7 +7111,7 @@ class CustomTkinterApp(ctk.CTk):
             if rp and os.path.exists(rp):
                 with open(rp, "ab"):
                     pass
-                write_report(recs, rp)
+                write_report(recs, rp, info.get("group_total", 0))
         except Exception as e:
             log_exception("regen_report_after_void", e)
 
@@ -7668,6 +7832,7 @@ class CustomTkinterApp(ctk.CTk):
         def show_day_summary_cards():
             recs = st["recs"]
             tot, cnt = counted_totals(recs)
+            cnt = max(0, cnt - groups_total(day_groups_load(st.get("recs_iso"))))   # v100: بعد خصم المجمعة
             card_lbls["total"].configure(text=f"{tot:,.2f}")
             card_lbls["count"].configure(text=f"{cnt:,}")
             card_lbls["void"].configure(text=str(sum(1 for r in recs if r.get("is_void"))))
@@ -8086,6 +8251,8 @@ class CustomTkinterApp(ctk.CTk):
         else:
             _b(T2("📄 ملخص اليوم", "📄 Day summary"), "tool", open_day_summary, 125)
             _b(T2("📊 إكسيل اليوم", "📊 Day Excel"), "success", export_day_excel, 125)
+        _b(tr("grp_btn_rec"), "tool",
+           lambda: self.open_groups_window(None if live else day_iso, editable=live, parent=win), 140)
 
         ctk.CTkLabel(win, text=T2("🟥 مكرر   🟨 ناقص   🟧 وحدة أخرى   🟪 ملغي (مخصوم)   🟦 نفس العربية ونفس المبلغ النهارده   •   دبل كليك لفتح الإيصال",
                                   "🟥 Duplicate   🟨 Incomplete   🟧 Other unit   🟪 Void   🟦 Same car & amount today   •   double-click to open receipt"),
@@ -8181,6 +8348,7 @@ class CustomTkinterApp(ctk.CTk):
                     shown_valid_sum += r["amount"]
 
             tot, cnt = counted_totals(records)
+            cnt = max(0, cnt - groups_total(day_groups_load(day_iso or self._grp_day_iso())))   # v100: بعد خصم المجمعة
             card_lbls["total"].configure(text=f"{tot:,.2f}")
             card_lbls["count"].configure(text=f"{cnt:,}")
             card_lbls["shown"].configure(text=f"{shown_valid_sum:,.2f}")
@@ -8191,118 +8359,240 @@ class CustomTkinterApp(ctk.CTk):
         search_entry.bind("<KeyRelease>", refresh)
         amt_entry.bind("<KeyRelease>", refresh)
         refresh()
+        if live:
+            self._rec_refresh_cb = refresh      # v100: تغيير المجموعات بيحدّث عدّاد النافذة دي
         bring_window_to_front(win, focus_widget=search_entry, delay=10)
 
-    def show_custom_summary(self, unit_display_name, total_sum, total_cnt, pdf_count, manual_count, date_label, duplicates=0, wrong=0, missing=0):
-        old = getattr(self, "_summary_win", None)
+    # ================= v100: زر ملخص الفحص بيطلع إيصال PDF على طول (شاشة ملخص اليوم اتشالت) =================
+    def reopen_summary_modal(self):
+        self.export_pdf_summary()
+
+    # ================= v100: معاملات مجمعة =================
+    def validate_grp_input(self, val):
+        return val == "" or (val.isdigit() and len(val) <= 3)
+
+    def _grp_day_iso(self):
+        """يوم المجموعات: يوم الفحص الحالي لو فيه نتايج، وإلا التاريخ المختار في الشاشة."""
+        try:
+            iso = _day_iso_from_label((self.last_summary_info or {}).get("date_label", ""))
+            if iso: return iso
+            return datetime.date(int(self.cb_y.get()), int(self.cb_m.get()), int(self.cb_d.get())).isoformat()
+        except Exception:
+            return datetime.date.today().isoformat()
+
+    def _grp_after_change(self):
+        self._grp_refresh_view()
+        try:
+            if self.last_detailed_records:
+                self.refresh_after_void_change()      # بيعيد حساب العدد والعدّاد والإكسيل
+        except Exception as e:
+            log_exception("grp_recount", e)
+        for _cb in ("_rec_refresh_cb", "_grp_win_refresh"):
+            f = getattr(self, _cb, None)
+            if f:
+                try: f()
+                except Exception as _e: _log_silent("grp_after_change#" + _cb, _e)
+
+    def grp_try_add(self, raw):
+        raw = str(raw or "").strip()
+        if not raw.isdigit() or int(raw) < 2:
+            return False
+        day = self._grp_day_iso()
+        groups = day_groups_load(day)
+        groups.append({"n": int(raw), "t": datetime.datetime.now().strftime("%H:%M")})
+        day_groups_save(day, groups)
+        self._grp_after_change()
+        return True
+
+    def grp_remove_at(self, idx):
+        day = self._grp_day_iso()
+        groups = day_groups_load(day)
+        if 0 <= idx < len(groups):
+            groups.pop(idx)
+            day_groups_save(day, groups)
+            self._grp_after_change()
+
+    def grp_clear_all(self):
+        day_groups_save(self._grp_day_iso(), [])
+        self._grp_set_err(False)
+        self._grp_after_change()
+
+    def grp_add(self, event=None):
+        if self.grp_try_add(self.e_grp.get()):
+            self.e_grp.delete(0, "end")
+            self._grp_set_err(False)
+        else:
+            self._grp_set_err(True)
+        try: self.e_grp.focus_set()
+        except Exception as _e: _log_silent("grp_add#focus", _e)
+
+    def _grp_on_key(self, event=None):
+        if getattr(self, "_grp_err", False) and getattr(event, "keysym", "") not in ("Return", "KP_Enter"):
+            self._grp_set_err(False)
+
+    def _grp_set_err(self, flag):
+        self._grp_err = bool(flag)
+        try:
+            t = THEMES[self.current_theme_name]
+            self.e_grp.configure(border_color=(t["danger"] if flag else t["border"]))
+        except Exception as _e: _log_silent("grp_set_err", _e)
+        self._grp_refresh_view()
+
+    def _grp_refresh_view(self):
+        """يرسم المجموعات (شيبس بـ × للحذف) و = g تحت الخانة، ورسالة الخطأ لو الرقم غلط."""
+        try:
+            t = THEMES[self.current_theme_name]
+            fr = self.f_grp_chips
+            for w in fr.winfo_children():
+                w.destroy()
+            groups = day_groups_load(self._grp_day_iso())
+            if not groups and not self._grp_err:
+                fr.pack_forget()
+                return
+            if not fr.winfo_manager():
+                fr.pack(anchor="w", pady=(3, 0))
+            for i, g in enumerate(groups[:6]):
+                ctk.CTkButton(fr, text=f"{g['n']} ×", width=42, height=20, corner_radius=10,
+                              font=(FONT_FAMILY, 9, "bold"), fg_color=t["input"], hover_color=t["danger"],
+                              text_color=t["text"], border_width=1, border_color=t["accent"],
+                              command=lambda i=i: self.grp_remove_at(i)).pack(side="left", padx=(0, 3))
+            if len(groups) > 6:
+                ctk.CTkLabel(fr, text=f"+{len(groups) - 6}", font=(FONT_FAMILY, 9, "bold"),
+                             text_color=t["text_muted"]).pack(side="left", padx=(0, 3))
+            if groups:
+                ctk.CTkLabel(fr, text=f"= {groups_total(groups)}", font=(FONT_FAMILY, 11, "bold"),
+                             text_color=t["warning"]).pack(side="left", padx=(3, 0))
+            if self._grp_err:
+                ctk.CTkLabel(fr, text=tr("grp_bad"), font=(FONT_FAMILY, 9, "bold"),
+                             text_color=t["danger"]).pack(side="left", padx=(6, 0))
+        except Exception as e:
+            _log_silent("grp_refresh_view", e)
+
+    def open_groups_window(self, day_iso=None, editable=True, parent=None):
+        """نافذة المعاملات المجمعة (من عرض السجلات): قايمة + إضافة + حذف. الأيام القديمة للعرض بس."""
+        old = getattr(self, "_grp_win", None)
         try:
             if old is not None and old.winfo_exists():
                 old.destroy()
-        except Exception as _e: _log_silent("show_custom_summary#old", _e)
-
+        except Exception as _e: _log_silent("open_groups_window#old", _e)
+        self._grp_win_refresh = None
+        day = day_iso or self._grp_day_iso()
+        try:
+            yy, mm, dd_ = day.split("-")
+            day_txt = f"{dd_}-{mm}-{yy}"
+        except Exception:
+            day_txt = day
         t = THEMES[self.current_theme_name]
-        modal = ctk.CTkToplevel(self)
-        _set_win_alpha(modal, 0.0)
-        self._summary_win = modal
-        modal.title(tr("summary_title"))
-        modal.resizable(False, False)
-        set_window_icon_safe(modal)
-        modal.configure(fg_color=t["bg"])
+        parent = parent or self
+        win = ctk.CTkToplevel(self)
+        _set_win_alpha(win, 0.0)
+        self._grp_win = win
+        win.title(T2("المعاملات المجمعة", "Grouped transactions") + f" — {day_txt}")
+        win.resizable(False, False)
+        set_window_icon_safe(win)
+        win.configure(fg_color=t["bg"])
+        win.bind("<Escape>", lambda e: win.destroy())
 
-        hdr = ctk.CTkFrame(modal, corner_radius=0, height=44, fg_color=t["sub_card"])
-        hdr.pack(fill="x")
-        ctk.CTkLabel(hdr, text=f"📊  {tr('summary_title')}", font=(FONT_FAMILY, 13, "bold"), text_color=t["accent"]).pack(side="left", padx=14, pady=8)
-        ctk.CTkFrame(modal, height=2, corner_radius=0, fg_color=t["primary"]).pack(fill="x")
+        cards = ctk.CTkFrame(win, corner_radius=8, fg_color=t["card"], border_width=1, border_color=t["border"])
+        cards.pack(fill="x", padx=12, pady=(12, 6))
+        lbl_after = None
+        if editable and self.last_detailed_records:
+            c1 = ctk.CTkFrame(cards, fg_color="transparent")
+            c1.pack(side="left", expand=True, fill="x", padx=10, pady=6)
+            ctk.CTkLabel(c1, text=T2("عدد المعاملات بعد الخصم", "Count after deduction"),
+                         font=(FONT_FAMILY, 9, "bold"), text_color=t["text_muted"]).pack(anchor="w")
+            lbl_after = ctk.CTkLabel(c1, text="0", font=(FONT_FAMILY, 16, "bold"), text_color=t["accent"])
+            lbl_after.pack(anchor="w")
+        c2 = ctk.CTkFrame(cards, fg_color="transparent")
+        c2.pack(side="left", expand=True, fill="x", padx=10, pady=6)
+        ctk.CTkLabel(c2, text=T2("إجمالي الخصم", "Total deducted"),
+                     font=(FONT_FAMILY, 9, "bold"), text_color=t["text_muted"]).pack(anchor="w")
+        lbl_g = ctk.CTkLabel(c2, text="0", font=(FONT_FAMILY, 16, "bold"), text_color=t["warning"])
+        lbl_g.pack(anchor="w")
 
-        card_box = ctk.CTkFrame(modal, corner_radius=14, fg_color=t["card"], border_width=1, border_color=t["border"])
-        card_box.pack(fill="both", expand=True, padx=14, pady=(12, 8))
+        e_add = None
+        lbl_err = None
+        if editable:
+            add_row = ctk.CTkFrame(win, corner_radius=8, fg_color=t["card"], border_width=1, border_color=t["border"])
+            add_row.pack(fill="x", padx=12, pady=(0, 6))
+            _gv = (self.register(self.validate_grp_input), '%P')
+            e_add = ctk.CTkEntry(add_row, width=90, height=30, justify="center", font=FONT_ENTRY,
+                                 placeholder_text=T2("العدد", "Count"), validate="key", validatecommand=_gv)
+            style_entry(e_add, t)
+            e_add.pack(side="left", padx=(10, 6), pady=8)
+            attach_context_menu(e_add)
 
-        row_u = ctk.CTkFrame(card_box, fg_color="transparent")
-        row_u.pack(fill="x", padx=14, pady=(10, 6))
-        ctk.CTkLabel(row_u, text=tr("unit_name_lbl"), font=FONT_SECTION_LBL, text_color=t["text"]).pack(side="left")
+            def _do_add(*_):
+                if self.grp_try_add(e_add.get()):
+                    e_add.delete(0, "end")
+                    lbl_err.configure(text="")
+                    e_add.configure(border_color=t["border"])
+                else:
+                    lbl_err.configure(text=tr("grp_bad"))
+                    e_add.configure(border_color=t["danger"])
+                try: e_add.focus_set()
+                except Exception as _e: _log_silent("groups_win#focus", _e)
 
-        # قايمة الوحدات = الوحدات اللي في إيصالات اليوم نفسها (الأكتر أولًا)، والاختيار إجباري (قراءة فقط، مفيش كتابة حرة).
-        # لو مفيش ولا وحدة اتقرت من الإيصالات (إيصالات يدوية بس مثلًا) بنرجع لقايمة الوحدات الكاملة عشان المستخدم ميتعلقش.
-        _recs = getattr(self, "last_detailed_records", None) or []
-        _cnt = Counter(clean_arabic(r["unit"]) for r in _recs if r.get("unit") and r["unit"] != UNSPEC)
-        clean_opts = [u for u, _n in _cnt.most_common()]
-        _dn = clean_arabic(unit_display_name) if unit_display_name and unit_display_name != UNSPEC else ""
-        if _dn and _dn not in clean_opts:
-            clean_opts.insert(0, _dn)
-        if not clean_opts:
-            for u in UNIT_NAMES + UNITS_LIST:
-                cu = clean_arabic(u)
-                if cu not in clean_opts: clean_opts.append(cu)
-        _sel_unit = _dn if _dn in clean_opts else clean_opts[0]
+            make_themed_button(add_row, t, "primary", text=T2("+ إضافة", "+ Add"), font=FONT_BTN_SUB,
+                               corner_radius=9, width=90, height=30, command=_do_add).pack(side="left", pady=8)
+            lbl_err = ctk.CTkLabel(add_row, text="", font=(FONT_FAMILY, 9, "bold"), text_color=t["danger"])
+            lbl_err.pack(side="left", padx=8)
+            e_add.bind("<Return>", _do_add)
+            e_add.bind("<KeyRelease>", lambda e: (lbl_err.configure(text=""), e_add.configure(border_color=t["border"]))
+                       if getattr(e, "keysym", "") not in ("Return", "KP_Enter") else None)
 
-        def _unit_changed(val):
-            if self.last_summary_info is not None:
-                self.last_summary_info["unit"] = val
+        box = ctk.CTkFrame(win, corner_radius=8, fg_color=t["card"], border_width=1, border_color=t["border"])
+        box.pack(fill="both", expand=True, padx=12, pady=(0, 6))
+        hdr = ctk.CTkFrame(box, fg_color="transparent")
+        hdr.pack(fill="x", padx=10, pady=(6, 0))
+        for _txt, _w in (("#", 34), (T2("العدد", "Count"), 70), (T2("الخصم", "Deduct"), 70), (T2("الوقت", "Time"), 70)):
+            ctk.CTkLabel(hdr, text=_txt, width=_w, anchor="w", font=(FONT_FAMILY, 10, "bold"),
+                         text_color=t["accent"]).pack(side="left")
+        lst = ctk.CTkScrollableFrame(box, height=190, fg_color="transparent")
+        lst.pack(fill="both", expand=True, padx=4, pady=(2, 6))
 
-        cb_unit = SafeArabicComboBox(row_u, values=clean_opts, width=215, height=32, font=FONT_REGULAR_BOLD,
-                                     command=_unit_changed, state="readonly")
-        style_combo(cb_unit, t)
-        cb_unit.set(_sel_unit)
-        cb_unit.pack(side="right")
-        _unit_changed(_sel_unit)
+        def refresh_win():
+            try:
+                groups = day_groups_load(day)
+                for w in lst.winfo_children():
+                    w.destroy()
+                if not groups:
+                    ctk.CTkLabel(lst, text=T2("لا توجد معاملات مجمعة.", "No grouped transactions."),
+                                 font=(FONT_FAMILY, 10, "bold"), text_color=t["text_muted"]).pack(pady=18)
+                for i, g in enumerate(groups):
+                    row = ctk.CTkFrame(lst, corner_radius=6, fg_color=t["sub_card"], border_width=1, border_color=t["border"])
+                    row.pack(fill="x", padx=4, pady=2)
+                    for _txt, _w, _col in ((str(i + 1), 34, t["text"]), (str(g["n"]), 70, t["text"]),
+                                           (str(g["n"] - 1), 70, t["warning"]), (g.get("t", ""), 70, t["text_muted"])):
+                        ctk.CTkLabel(row, text=_txt, width=_w, anchor="w", font=(FONT_FAMILY, 11, "bold"),
+                                     text_color=_col).pack(side="left", padx=(6, 0), pady=4)
+                    if editable:
+                        make_themed_button(row, t, "danger", text=T2("حذف", "Delete"), font=FONT_BTN_SUB,
+                                           corner_radius=7, width=60, height=24,
+                                           command=lambda i=i: self.grp_remove_at(i)).pack(side="right", padx=6, pady=3)
+                lbl_g.configure(text=f"{groups_total(groups):,}")
+                if lbl_after is not None:
+                    _tot, _cnt = counted_totals(self.last_detailed_records or [])
+                    lbl_after.configure(text=f"{max(0, _cnt - groups_total(groups)):,}")
+            except Exception as _e:
+                _log_silent("groups_win#refresh", _e)
 
-        ctk.CTkFrame(card_box, height=1, fg_color=t["border"]).pack(fill="x", padx=14, pady=(2, 6))
-
-        void_cnt = self.last_summary_info.get("void_count", 0)
-        void_amt = self.last_summary_info.get("void_sum", 0.0)
-
-        details = [
-            (tr("period_lbl"), date_label, t["text"], 12),
-            (tr("total_ops_lbl"), f"{total_cnt:,}", t["text"], 13),
-            (tr("pdf_lbl"), f"{pdf_count:,}", t["accent"], 12),
-            (tr("txt_lbl"), f"{manual_count:,}", t["success"], 12),
-            (tr("void_ops_lbl"), f"{void_cnt:,}  (-{void_amt:,.2f} {tr('currency')})", t["danger"], 12),
-        ]
-        if duplicates: details.append((tr("duplicates_lbl"), f"{duplicates}", t["danger"], 12))
-        if wrong: details.append((tr("wrong_lbl"), f"{wrong}", t["warning"], 12))
-
-        for lbl_t, val_t, val_c, val_sz in details:
-            row = ctk.CTkFrame(card_box, fg_color="transparent")
-            row.pack(fill="x", padx=14, pady=3)
-            ctk.CTkLabel(row, text=lbl_t, font=(FONT_FAMILY, 11, "bold"), text_color=t["text"]).pack(side="left")
-            ctk.CTkLabel(row, text=val_t, font=(FONT_FAMILY, val_sz, "bold"), text_color=val_c).pack(side="right")
-
-        tot_box = ctk.CTkFrame(card_box, corner_radius=10, fg_color=t["input"], border_width=1, border_color=t["border"])
-        tot_box.pack(fill="x", padx=14, pady=(10, 12))
-        ctk.CTkFrame(tot_box, width=4, height=28, corner_radius=2, fg_color=t["success"]).pack(side="left", fill="y", padx=(6, 8), pady=6)
-        ctk.CTkLabel(tot_box, text=tr("total_amt_lbl"), font=(FONT_FAMILY, 12, "bold"), text_color=t["text"]).pack(side="left", pady=8)
-        ctk.CTkLabel(tot_box, text=f"{total_sum:,.2f} {tr('currency')}", font=(FONT_FAMILY, 17, "bold"),
-                     text_color=t["success"]).pack(side="right", padx=12, pady=8)
-
-        b_bar = ctk.CTkFrame(modal, fg_color="transparent")
-        b_bar.pack(fill="x", padx=14, pady=(0, 12))
-
-        ctk.CTkButton(b_bar, text=T2("إغلاق", "Close"), width=80, height=34, corner_radius=9, font=FONT_BTN_SUB,
-                      **_ghost(t, "secondary"),
-                      command=modal.destroy).pack(side="right", padx=(6, 0))
-
-        ctk.CTkButton(b_bar, text=tr("export_pdf"), width=110, height=34, corner_radius=9, font=FONT_BTN_SUB,
-                      **_ghost(t, "primary"),
-                      command=lambda: self.export_pdf_summary(parent=modal)).pack(side="right", padx=6)
-
-        if self.is_supervisor:
-            ctk.CTkButton(b_bar, text=tr("open_excel"), width=110, height=34, corner_radius=9, font=FONT_BTN_SUB,
-                          fg_color=t["success_btn"], hover_color=t["success_btn_hover"], text_color="#FFFFFF",
-                          command=lambda: [modal.destroy(), self.open_excel()]).pack(side="right")
-
-        modal.update_idletasks()
-        _sc = _win_scale(modal)
-        _rh = max(340, int(modal.winfo_reqheight() / _sc) + 8)
-        center_window_relative(modal, self, 420, _rh)
-
-    def reopen_summary_modal(self):
-        if not self.last_summary_info:
-            messagebox.showinfo("Notice", tr("no_summary_yet"))
-            return
-        info = self.last_summary_info
-        self.show_custom_summary(info["unit"], info["total_sum"], info["total_count"],
-                                 info["pdf_count"], info["manual_count"], info["date_label"], info["duplicates"],
-                                 info.get("wrong_count", 0), info.get("missing_count", 0))
+        foot = ctk.CTkFrame(win, fg_color="transparent")
+        foot.pack(fill="x", padx=12, pady=(0, 12))
+        make_themed_button(foot, t, "quiet", text=T2("إغلاق", "Close"), font=FONT_BTN_SUB, corner_radius=9,
+                           width=90, height=32, command=win.destroy).pack(side="right")
+        if editable:
+            def _clear_all():
+                if not day_groups_load(day): return
+                if messagebox.askyesno(T2("مسح الكل", "Clear all"),
+                                       T2("مسح كل المعاملات المجمعة لليوم ده؟", "Clear all grouped transactions for this day?"),
+                                       parent=win):
+                    self.grp_clear_all()
+            make_themed_button(foot, t, "quiet", text=T2("مسح الكل", "Clear all"), font=FONT_BTN_SUB, corner_radius=9,
+                               width=100, height=32, command=_clear_all).pack(side="left")
+            self._grp_win_refresh = refresh_win
+        refresh_win()
+        center_window_relative(win, parent, 400, 460, focus_widget=e_add)
 
     def open_manual(self):
         old = getattr(self, "_manual_win", None)
